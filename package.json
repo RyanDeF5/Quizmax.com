@@ -1,0 +1,19 @@
+{
+  "name": "quizmax",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node build.mjs --serve",
+    "build": "node build.mjs",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "lucide-react": "1.76.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
+  }
+}
