@@ -1,17 +1,27 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStudy } from "./store.jsx";
-import { Button, Icon, Modal, Tool } from "./ui.jsx";
+import { Button, Confirm, Icon, Modal, Popover, Switch, Tool } from "./ui.jsx";
 import {
+  answerParts,
   emptyCard,
   go,
+  guardLeave,
   id,
   parsePairs,
   fileData,
   readFileText,
-  fromNotes,
-  routeFor,
+  languages,
 } from "./core.js";
 import { generate, Recorder } from "./material.jsx";
+import { aiStatus } from "./ai.js";
+import { pref } from "./prefs.js";
+import { AiCreate } from "./aiCreate.jsx";
+import { SentenceMenu } from "./sentences.jsx";
+const langLabel = (code) => languages.find(([c]) => c === code)?.[1];
+const cardHasWork = (c) =>
+  !!(c.term.trim() || c.definition.trim() || c.termImage || c.definitionImage || c.notes?.trim());
+// Anything the user would be sorry to lose on the Create page.
+const hasWork = (d) => !!(d.title.trim() || d.description?.trim() || d.diagram || d.cards.some(cardHasWork));
 function ImageField({ value, onChange, label }) {
   return (
     <label className="image-field" title={label}>
@@ -35,7 +45,79 @@ function ImageField({ value, onChange, label }) {
     </label>
   );
 }
-export default function Editor({ setId }) {
+// How typed answers are checked in Learn and Test. A menu, like Example
+// sentences, so the option can explain itself.
+function AnswerMenu({ on, onChange }) {
+  return (
+    <Popover
+      label="Answer checking"
+      className="ai-panel opt-panel"
+      align="start"
+      trigger={
+        <button className={"ai-trigger opt-trigger" + (on ? " on" : "")}>
+          <span className="opt-badge">
+            <Icon name="test" size={14} />
+          </span>
+          <span className="ai-trigger-label">Comma answers</span>
+          <Icon name="down" size={15} className="ai-caret" />
+        </button>
+      }
+    >
+      <header className="ai-panel-head">
+        <span className="opt-badge lg">
+          <Icon name="test" size={18} />
+        </span>
+        <div>
+          <strong>Answer checking</strong>
+          <p>How typed answers are checked in Learn and Test.</p>
+        </div>
+      </header>
+      <div className="ai-options">
+        <div className="ai-opt">
+          <span>
+            <strong>Comma-separated answers</strong>
+            <small>
+              Each part counts as a correct answer on its own, so “big, large” accepts “big” or “large”.
+            </small>
+          </span>
+          <Switch label="Comma-separated answers" checked={on} onChange={onChange} />
+        </div>
+      </div>
+    </Popover>
+  );
+}
+// AI definition suggestions stack: each one picked is added to the
+// definition and picking it again takes it out. Short ones join with commas
+// ("love, charity"); longer ones, or ones with commas of their own, join with
+// semicolons so they stay whole.
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const pickRe = (d) => new RegExp("(^|[,;]\\s*)" + escapeRe(d) + "(?=\\s*[,;]|\\s*$)");
+const hasPick = (def, d) => pickRe(d).test(def.trim());
+const longPick = (d) => d.includes(",") || d.split(/\s+/).length > 4;
+function togglePick(def, d) {
+  const text = def.trim();
+  if (hasPick(text, d))
+    return text
+      .replace(pickRe(d), "$1")
+      .replace(/([,;])\s*[,;]\s*/g, "$1 ")
+      .replace(/^\s*[,;]\s*|\s*[,;]\s*$/g, "")
+      .trim();
+  if (!text) return d;
+  const longText = text.includes(";") || text.split(/,\s*/).some((p) => p.split(/\s+/).length > 4);
+  const sep = longPick(d) || longText ? "; " : ", ";
+  return text.replace(/[,;]\s*$/, "") + sep + d;
+}
+// A text box that grows with its text, so long definitions are never cut off.
+function GrowField(props) {
+  const ref = useRef();
+  useLayoutEffect(() => {
+    const el = ref.current;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + "px";
+  }, [props.value]);
+  return <textarea ref={ref} rows="1" className="grow-field" {...props} />;
+}
+export default function Editor({ setId, aiFocus = false }) {
   const { get, list, change, notify } = useStudy(),
     original = get("sets", setId),
     draftKey = setId || "new";
@@ -47,6 +129,7 @@ export default function Editor({ setId }) {
         title: "",
         description: "",
         folder: "",
+        commaAnswers: !!pref("commaAnswers"),
         cards: [emptyCard(), emptyCard()],
       },
   );
@@ -54,11 +137,64 @@ export default function Editor({ setId }) {
     [text, setText] = useState(""),
     [delim, setDelim] = useState("auto"),
     [selected, select] = useState(""),
-    [suggestions, setSuggestions] = useState(true),
+    [suggestions, setSuggestions] = useState(() => pref("suggestions")),
     [find, setFind] = useState(""),
     [replacement, setReplacement] = useState(""),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [ai, setAi] = useState({ chat: false }),
+    [suggest, setSuggest] = useState(null),
+    [aiOpen, setAiOpen] = useState(!original || aiFocus),
+    [leaving, setLeaving] = useState(null),
+    [clearing, setClearing] = useState(false),
+    [flash, setFlash] = useState(null),
+    suggestCache = useRef(new Map());
+  useEffect(() => {
+    aiStatus().then(setAi);
+  }, []);
+  // AI definition suggestions for a card whose term is filled in.
+  async function suggestFor(card) {
+    const term = card.term.trim();
+    if (!suggestions || !ai.chat || !term || card.definition.trim()) return;
+    const key = term.toLowerCase();
+    if (suggestCache.current.has(key))
+      return setSuggest({ cardId: card.id, term, items: suggestCache.current.get(key) });
+    setSuggest({ cardId: card.id, term, busy: true, items: [] });
+    try {
+      const examples = live.current.cards
+        .filter((c) => c.id !== card.id && c.term.trim() && c.definition.trim())
+        .slice(0, 8)
+        .map((c) => ({ term: c.term, definition: c.definition }));
+      const r = await generate(
+        "define",
+        JSON.stringify({
+          term,
+          setTitle: live.current.title,
+          termLanguage: langLabel(live.current.termLang) || "detect from the term",
+          // With no other cards to copy, the model would guess the language
+          // (often echoing the term back), so it falls back to English.
+          definitionLanguage:
+            langLabel(live.current.definitionLang) ||
+            (examples.length ? "the language of the examples" : "English"),
+          examples,
+        }),
+      );
+      // A flashcard definition doesn't need a closing full stop, and the term
+      // copied back (ἁμαρτία for "ἁμαρτία, ας, ἡ") isn't a suggestion.
+      const bare = (t) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+      const echoes = new Set([bare(term), bare(term.split(",")[0])]);
+      const items = [
+        ...new Set(
+          (Array.isArray(r) ? r : r?.definitions || [])
+            .map((d) => String(d).trim().replace(/(?<!\.)\.$/, ""))
+            .filter((d) => d && !echoes.has(bare(d))),
+        ),
+      ].slice(0, 3);
+      suggestCache.current.set(key, items);
+      setSuggest((s) => (s?.cardId === card.id ? { cardId: card.id, term, items } : s));
+    } catch {
+      setSuggest((s) => (s?.cardId === card.id ? null : s));
+    }
+  }
   const live = useRef(draft),
     changed = useRef(false),
     saved = useRef(false),
@@ -80,6 +216,31 @@ export default function Editor({ setId }) {
     },
     [],
   );
+  // Leaving the Create page asks first, then wipes the draft so the next
+  // visit starts fresh. Saving or creating the set skips this, and so does
+  // opening Settings: the draft is kept and Settings links back to it.
+  function discard() {
+    saved.current = true;
+    change("drafts", draftKey, null);
+  }
+  useEffect(() => {
+    if (original) return;
+    return guardLeave((path) => {
+      if (saved.current || path.startsWith("/create") || path.startsWith("/settings")) return false;
+      if (!hasWork(live.current)) {
+        discard();
+        return false;
+      }
+      setLeaving(path);
+      return true;
+    });
+  }, []);
+  // Cards the AI just rewrote glow for a moment.
+  useEffect(() => {
+    if (!flash) return;
+    const t = setTimeout(() => setFlash(null), 2600);
+    return () => clearTimeout(t);
+  }, [flash]);
   const field = (k, v) => update((d) => ({ ...d, [k]: v })),
     cards = (fn) => update((d) => ({ ...d, cards: fn(d.cards) }));
   const cardField = (key, k, value) =>
@@ -104,6 +265,7 @@ export default function Editor({ setId }) {
         ...c,
         term: c.term.trim(),
         definition: c.definition.trim(),
+        notes: c.notes?.trim() || undefined,
       })),
     };
     saved.current = true;
@@ -121,23 +283,28 @@ export default function Editor({ setId }) {
     cards((arr) => [...arr.filter((c) => c.term || c.definition), ...pairs]);
     setModal("");
   }
-  async function make() {
-    setBusy(true);
-    try {
-      const result = await generate("cards", text);
-      const pairs = (result?.cards || fromNotes(text))
-        .filter((c) => c.term && c.definition)
-        .map((c) => ({ ...c, id: id() }));
-      if (!pairs.length)
-        throw Error("Add a definition or complete sentence to make cards.");
-      append(pairs);
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  const current = draft.cards.find((c) => c.id === selected);
+  // Settings → Creating sets: the browser's spell check, autocorrect and
+  // automatic capitals stay off in card fields unless turned on there.
+  const typing = pref("cardAutocorrect")
+    ? {}
+    : { spellCheck: false, autoCorrect: "off", autoCapitalize: "off", autoComplete: "off" };
+  const current = draft.cards.find((c) => c.id === selected),
+    mixed =
+      draft.termLang &&
+      draft.definitionLang &&
+      draft.termLang.slice(0, 2) !== draft.definitionLang.slice(0, 2);
+  // The set page's sentence menu, driven by the draft instead of a saved set.
+  const sentenceControl = {
+    enabled: !!draft.sentences?.enabled,
+    language: !!draft.sentences?.language,
+    fresh: !!draft.sentences?.fresh,
+    busy: false,
+    progress: { done: 0, total: 0 },
+    count: draft.cards.filter((c) => c.term.trim()).length || 1,
+    nudge: mixed && !draft.sentences?.language ? "Your two sides use different languages. Turn this on?" : "",
+    offline: !ai.chat,
+    update: (patch) => field("sentences", { ...draft.sentences, ...patch, auto: false }),
+  };
   return (
     <main className="editor page">
       <div className="row between wrap">
@@ -145,15 +312,42 @@ export default function Editor({ setId }) {
           {original ? "Edit flashcard set" : "Create a new flashcard set"}
         </h1>
         <div className="row">
-          <Button kind="tint" onClick={() => create(false)}>
-            {original ? "Save" : "Create"}
-          </Button>
-          <Button kind="primary" onClick={() => create(true)}>
+          <Button kind="tint" onClick={() => create(true)}>
             {original ? "Save and practice" : "Create and practice"}
+          </Button>
+          <Button kind="primary" onClick={() => create(false)}>
+            {original ? "Save" : "Create"}
           </Button>
         </div>
       </div>
-      <div className="row">
+      {aiOpen && (
+        <AiCreate
+          draft={draft}
+          update={update}
+          isNew={!original}
+          autoFocus={aiFocus}
+          onClose={original ? () => setAiOpen(false) : undefined}
+          onEdited={(ids) => setFlash(new Set(ids))}
+        />
+      )}
+      <div className="editor-meta">
+        <label>
+          Title
+          <input
+            placeholder="Enter a title, like “Greek Pronouns”"
+            value={draft.title}
+            onChange={(e) => field("title", e.target.value)}
+          />
+        </label>
+        <GrowField
+          className="meta-desc"
+          placeholder="Add a description…"
+          aria-label="Description"
+          value={draft.description}
+          onChange={(e) => field("description", e.target.value)}
+        />
+      </div>
+      <div className="row wrap editor-options">
         <span className="pill">
           <Icon name="lock" size={15} /> Private
         </span>
@@ -167,41 +361,74 @@ export default function Editor({ setId }) {
             <option key={f.name}>{f.name}</option>
           ))}
         </select>
-      </div>
-      <div className="editor-meta">
-        <label>
-          Title
-          <input
-            placeholder="Enter a title, like “Greek Pronouns”"
-            value={draft.title}
-            onChange={(e) => field("title", e.target.value)}
-          />
-        </label>
-        <textarea
-          placeholder="Add a description…"
-          aria-label="Description"
-          value={draft.description}
-          onChange={(e) => field("description", e.target.value)}
-        />
+        {["term", "definition"].map((side) => (
+          <label className="lang-pick" key={side}>
+            <Icon name="volume" size={15} />
+            <span className="sr-only">{side === "term" ? "Term" : "Definition"} language</span>
+            <select
+              value={draft[side + "Lang"] || ""}
+              onChange={(e) =>
+                update((d) => {
+                  // A language the user picks is theirs; the AI won't change it.
+                  const next = {
+                    ...d,
+                    [side + "Lang"]: e.target.value,
+                    langPicked: { ...d.langPicked, [side]: !!e.target.value },
+                  };
+                  // Settings → AI: picking two different languages turns on
+                  // example sentences, unless the set already decided.
+                  if (
+                    !d.sentences &&
+                    pref("autoSentences") &&
+                    next.termLang &&
+                    next.definitionLang &&
+                    next.termLang.slice(0, 2) !== next.definitionLang.slice(0, 2)
+                  )
+                    next.sentences = { enabled: true, language: true, fresh: !!pref("freshSentences"), auto: true };
+                  return next;
+                })
+              }
+            >
+              {languages.map(([code, label]) => (
+                <option key={code} value={code}>
+                  {(side === "term" ? "Term: " : "Definition: ") + label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+        <SentenceMenu sentences={sentenceControl} align="start" />
+        <AnswerMenu on={!!draft.commaAnswers} onChange={(v) => field("commaAnswers", v)} />
       </div>
       <div className="row between wrap editor-bar">
         <div className="row">
           <Button icon="plus" onClick={() => open("Import terms")}>
             Import
           </Button>
+          {original && !aiOpen && (
+            <Button icon="spark" className="ai-btn" onClick={() => setAiOpen(true)}>
+              Ask AI
+            </Button>
+          )}
           <Button icon="plus" onClick={() => open("Add diagram")}>
             {draft.diagram ? "Edit diagram" : "Add diagram"}
           </Button>
+          {!original && (
+            <Button
+              icon="trash"
+              kind="danger"
+              disabled={!draft.cards.some(cardHasWork)}
+              onClick={() => setClearing(true)}
+            >
+              Delete all
+            </Button>
+          )}
         </div>
         <div className="row">
-          <label className="switch-label">
-            Suggestions{" "}
-            <input
-              type="checkbox"
-              checked={suggestions}
-              onChange={(e) => setSuggestions(e.target.checked)}
-            />
-          </label>
+          <div className="switch-label">
+            <span>Suggestions</span>
+            <Switch label="Suggestions" checked={suggestions} onChange={setSuggestions} />
+          </div>
           <Tool
             icon="search"
             label="Find and replace"
@@ -245,7 +472,7 @@ export default function Editor({ setId }) {
       </datalist>
       {draft.cards.map((c, i) => (
         <section
-          className="edit-card"
+          className={"edit-card" + (flash?.has(c.id) ? " ai-edited" : "")}
           key={c.id}
           onDragOver={(e) => e.preventDefault()}
           onDrop={() => {
@@ -303,14 +530,19 @@ export default function Editor({ setId }) {
               value={c.termImage}
               onChange={(v) => cardField(c.id, "termImage", v)}
             />
-            {["term", "definition"].map((k) => (
+            {[
+              ["term", "input"],
+              ["definition", GrowField],
+            ].map(([k, Field]) => (
               <label key={k}>
-                <input
+                <Field
+                  {...typing}
                   style={c[k + "Style"]}
                   aria-label={k + " " + (i + 1)}
                   placeholder={"Enter " + k}
                   list={suggestions && k === "term" ? "term-hints" : undefined}
                   value={c[k]}
+                  onFocus={() => (k === "definition" ? suggestFor(c) : setSuggest(null))}
                   onChange={(e) => cardField(c.id, k, e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
@@ -319,7 +551,12 @@ export default function Editor({ setId }) {
                     }
                   }}
                 />
-                <small>{k.toUpperCase()}</small>
+                <small>
+                  {k.toUpperCase()}
+                  {draft.commaAnswers && answerParts(c[k]).length > 1 && (
+                    <span className="answer-count"> · {answerParts(c[k]).length} answers</span>
+                  )}
+                </small>
               </label>
             ))}
             <ImageField
@@ -328,6 +565,51 @@ export default function Editor({ setId }) {
               onChange={(v) => cardField(c.id, "definitionImage", v)}
             />
           </div>
+          {c.notes?.trim() && (
+            <button
+              type="button"
+              className="edit-note"
+              title="Edit notes"
+              onClick={() => {
+                select(c.id);
+                open("Card options");
+              }}
+            >
+              <Icon name="note" size={15} />
+              <span>{c.notes.trim()}</span>
+            </button>
+          )}
+          {suggest?.cardId === c.id &&
+            suggest.term === c.term.trim() &&
+            (!c.definition.trim() || suggest.items.some((d) => hasPick(c.definition, d))) && (
+              <div className="suggest-row" aria-live="polite">
+                <span className="suggest-label">
+                  <Icon name="spark" size={15} />
+                  {suggest.busy
+                    ? "Finding definitions…"
+                    : !suggest.items.length
+                      ? "No suggestions"
+                      : "Suggestions"}
+                </span>
+                {suggest.items.map((d) => {
+                  const on = hasPick(c.definition, d);
+                  return (
+                    <button
+                      key={d}
+                      type="button"
+                      className={"suggest-chip" + (on ? " on" : "")}
+                      aria-pressed={on}
+                      title={on ? "Take it out of the definition" : "Add it to the definition"}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => cardField(c.id, "definition", togglePick(c.definition, d))}
+                    >
+                      {on && <Icon name="check" size={14} />}
+                      {d}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
         </section>
       ))}
       <div className="center">
@@ -335,30 +617,57 @@ export default function Editor({ setId }) {
           Add a card
         </Button>
       </div>
-      <button
-        className="composer"
-        onClick={() => open("Make cards from notes")}
-      >
-        <span>Enter a prompt, paste notes or upload a document.</span>
-        <span className="row">
-          <span className="round-add">+</span>
-          <span className="pill">
-            <Icon name="spark" size={15} /> Create from notes
-          </span>
-        </span>
-      </button>
+      {leaving && (
+        <Confirm
+          title="Discard this set?"
+          body={(() => {
+            const n = draft.cards.filter(cardHasWork).length;
+            const lost = [n && n + (n === 1 ? " card" : " cards"), draft.title.trim() && "the title"].filter(Boolean);
+            return (
+              "If you leave now, you’ll lose " +
+              (lost.join(" and ") || "what you’ve entered") +
+              ". You’ll start with a blank set next time."
+            );
+          })()}
+          action="Discard and leave"
+          cancel="Keep editing"
+          onConfirm={() => {
+            const path = leaving;
+            discard();
+            go(path);
+          }}
+          close={() => setLeaving(null)}
+        />
+      )}
+      {clearing && (
+        <Confirm
+          title="Delete all cards?"
+          body={(() => {
+            const n = draft.cards.filter(cardHasWork).length;
+            return (
+              (n === 1 ? "This removes the card" : "This removes all " + n + " cards") +
+              " from this set. The title and settings stay. You can’t undo this."
+            );
+          })()}
+          action="Delete all"
+          onConfirm={() => {
+            setSuggest(null);
+            cards(() => [emptyCard(), emptyCard()]);
+            notify("All cards deleted.");
+          }}
+          close={() => setClearing(false)}
+        />
+      )}
       {modal && (
         <Modal
           title={modal}
           close={() => setModal("")}
           wide={modal === "Add diagram"}
         >
-          {(modal === "Import terms" || modal === "Make cards from notes") && (
+          {modal === "Import terms" && (
             <>
               <label className="form-label">
-                {modal === "Import terms"
-                  ? "One term and definition per line"
-                  : "Study material"}
+                One term and definition per line
                 <textarea
                   rows="8"
                   value={text}
@@ -381,37 +690,28 @@ export default function Editor({ setId }) {
                   }}
                 />
               </label>
-              {modal === "Import terms" ? (
                 <>
-                  <label className="form-label">
-                    Between term and definition
-                    <select
-                      value={delim}
-                      onChange={(e) => setDelim(e.target.value)}
-                    >
-                      <option value="auto">Detect separator</option>
-                      <option value={"\t"}>Tab</option>
-                      <option value=",">Comma</option>
-                      <option value=";">Semicolon</option>
-                    </select>
-                  </label>
-                  <Button
-                    kind="primary"
-                    disabled={!parsePairs(text, delim).length}
-                    onClick={() => append(parsePairs(text, delim))}
+                <label className="form-label">
+                  Between term and definition
+                  <select
+                    value={delim}
+                    onChange={(e) => setDelim(e.target.value)}
                   >
-                    Import {parsePairs(text, delim).length} cards
-                  </Button>
-                </>
-              ) : (
+                    <option value="auto">Detect separator</option>
+                    <option value={"\t"}>Tab</option>
+                    <option value=",">Comma</option>
+                    <option value=";">Semicolon</option>
+                  </select>
+                </label>
                 <Button
                   kind="primary"
-                  disabled={!text.trim() || busy}
-                  onClick={make}
+                  disabled={!parsePairs(text, delim).length}
+                  onClick={() => append(parsePairs(text, delim))}
                 >
-                  {busy ? "Creating…" : "Generate cards"}
+                  Import {parsePairs(text, delim).length} cards
                 </Button>
-              )}
+              </>
+
             </>
           )}
           {modal === "Find and replace" && (
@@ -452,6 +752,16 @@ export default function Editor({ setId }) {
           )}
           {modal === "Card options" && current && (
             <>
+              <label className="form-label">
+                Additional notes
+                <GrowField
+                  {...typing}
+                  className="grow-field notes-field"
+                  value={current.notes || ""}
+                  placeholder="A memory trick, how it’s used, an exception… Shown after you answer and on the back of the card."
+                  onChange={(e) => cardField(selected, "notes", e.target.value)}
+                />
+              </label>
               {["term", "definition"].map((k) => (
                 <div key={k}>
                   <h3>{k === "term" ? "Term" : "Definition"} formatting</h3>

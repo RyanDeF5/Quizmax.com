@@ -3,7 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#4255ff" />
+    <meta name="theme-color" content="#ffffff" />
+    <script>
+      try {
+        var t = localStorage.getItem("quizmax-theme");
+        if (!t || t === "system")
+          t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
     <title>Quizmax · Your study space</title>
     <link
       rel="icon"

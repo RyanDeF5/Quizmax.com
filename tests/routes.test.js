@@ -22,7 +22,7 @@ export const render=(path)=>{globalThis.location={hash:'#'+path};globalThis.wind
 const mod = { exports: {} };
 new Function("module", "require", outputFiles[0].text)(mod, require);
 const screens = {
-  "/home": "You can now study with friends!",
+  "/home": "Your flashcard sets",
   "/create": "Create a new flashcard set",
   "/set/greek-pronouns": "Greek Pronouns",
   "/edit/greek-pronouns": "Edit flashcard set",
@@ -40,7 +40,12 @@ const screens = {
   "/lecture": "Record or upload a lecture",
   "/solutions": "Greek Grammar Workbook",
   "/flashcards": "Greek Pronouns",
-  "/activities": "Activities",
+  "/activities": "Activity",
+  "/folder/Greek Study": "Add sets",
+  "/folder/Missing": "Folder not found",
+  "/settings": "ElevenLabs",
+  "/settings/ai": "Smart grading",
+  "/create/ai": "Create with AI",
   "/notifications": "Notifications",
   "/set/missing": "Page unavailable",
 };

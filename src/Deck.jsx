@@ -1,7 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useStudy } from "./store.jsx";
-import { Button, Icon, Tool, Modal } from "./ui.jsx";
-import { download, go, id, shuffle, speak } from "./core.js";
+import { Button, CardNote, Icon, Menu, Modal, Tool } from "./ui.jsx";
+import { download, go, id, shuffle, sideLanguage, speak } from "./core.js";
+import { useLibraryActions } from "./actions.jsx";
+import { ImportDialog, transferMenu } from "./transfer.jsx";
+import { Context, SentenceMenu, SentenceSkeleton, useSentences } from "./sentences.jsx";
+import { plain } from "./ai.js";
+import { pref } from "./prefs.js";
 export function GameTiles({ onChoose }) {
   return (
     <div className="game-tiles">
@@ -24,6 +29,7 @@ export function GameTiles({ onChoose }) {
 }
 export default function Deck({ set }) {
   const { get, list, change, recordAnswer, log, notify } = useStudy(),
+    actions = useLibraryActions(),
     [idx, index] = useState(0),
     [flip, flipped] = useState(false),
     [hint, hinted] = useState(false),
@@ -33,12 +39,15 @@ export default function Deck({ set }) {
     [order, reorder] = useState(set.cards.map((c) => c.id)),
     [filter, setFilter] = useState("All terms"),
     [pin, setPin] = useState(null),
+    [dir, setDir] = useState(1),
+    [importing, setImporting] = useState(false),
+    sentences = useSentences(set),
     [rating, rate] = useState(get("ratings", set.id) || 0);
   const [opts, options] = useState(() => ({
-    first: "term",
+    first: pref("flashFirst"),
     sort: "Browse",
     stars: false,
-    daily: 20,
+    daily: Number(pref("dailyNew")) || 20,
     ...get("settings", "deck:" + set.id),
   }));
   const day = new Date().toLocaleDateString("en-CA"),
@@ -65,14 +74,14 @@ export default function Deck({ set }) {
         (opts.sort !== "Spaced repetition" || dueIds.has(c.id)),
     );
   const at = Math.min(idx, Math.max(0, deck.length - 1)),
-    card = deck[at],
-    side = flip ? (opts.first === "term" ? "definition" : "term") : opts.first;
+    card = deck[at];
   const starred = (c) => !!get("stars", set.id + ":" + c.id);
   function toggle(c) {
     change("stars", set.id + ":" + c.id, starred(c) ? null : true);
   }
   function move(n) {
     if (!deck.length) return;
+    setDir(n < 0 ? -1 : 1);
     index((at + n + deck.length) % deck.length);
     flipped(false);
     hinted(false);
@@ -136,8 +145,7 @@ export default function Deck({ set }) {
       }
       if (
         e.code === "Space" &&
-        (!e.target.closest("button") ||
-          e.target.classList.contains("flashface"))
+        !e.target.closest("button, [role=menu]")
       ) {
         e.preventDefault();
         flipped((v) => !v);
@@ -147,13 +155,37 @@ export default function Deck({ set }) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  function read() {
-    if (card.audio && side === "term")
-      new Audio(card.audio)
-        .play()
-        .catch(() => notify("Audio playback failed."));
-    else if (!speak(card[side]))
+  function say(c, which) {
+    if (c.audio && which === "term")
+      new Audio(c.audio).play().catch(() => notify("Audio playback failed."));
+    else if (!speak(c[which], { lang: sideLanguage(set, which, c[which]) }))
       notify("Speech is unavailable in this browser.");
+  }
+  // Read an example sentence (term language) or its translation.
+  function sayContext(c, which) {
+    const s = sentences.of(c);
+    if (!s) return;
+    const text = plain(which === "term" ? s.sentence : s.translation);
+    speak(text, { lang: sideLanguage(set, which, text) });
+  }
+  const other = opts.first === "term" ? "definition" : "term";
+  // Write sentences for the cards just ahead first.
+  useEffect(() => {
+    sentences.prioritize(deck.slice(at, at + 6).map((c) => c.id));
+  }, [at, card?.id]);
+  // Settings → Audio: read each card aloud as it appears or flips.
+  useEffect(() => {
+    if (!card || !pref("autoplayAudio")) return;
+    const t = setTimeout(() => say(card, flip ? other : opts.first), 250);
+    return () => clearTimeout(t);
+  }, [card?.id, flip]);
+  function resetProgress() {
+    set.cards.forEach((c) => {
+      const key = set.id + ":" + c.id;
+      if (get("progress", key)) change("progress", key, null);
+    });
+    change("sessions", set.id + ":learn", null);
+    notify("Progress reset for this set.");
   }
   function calendar() {
     const stamp = (d) =>
@@ -208,16 +240,33 @@ export default function Deck({ set }) {
               )
             }
           />
-          <Tool icon="calendar" label="Add to calendar" onClick={calendar} />
-          <Tool
-            icon="share"
-            label="Share or export set"
-            onClick={() => show("Share set")}
+          <Menu
+            label="Import or export"
+            trigger={
+              <button className="btn transfer-trigger">
+                <Icon name="download" size={18} />
+                <span>Import / Export</span>
+                <Icon name="down" size={15} />
+              </button>
+            }
+            items={[
+              ...transferMenu(set, { notify, openImport: () => setImporting(true) }),
+              "divider",
+              { label: "Print", icon: "print", onClick: () => print() },
+            ]}
           />
-          <Tool
-            icon="more"
+          <Menu
             label="Set actions"
-            onClick={() => show("Set options")}
+            items={[
+              { label: "Edit", icon: "edit", onClick: () => go("/edit/" + set.id) },
+              { label: set.folder ? "Move to another folder" : "Add to folder", icon: "move", onClick: () => actions.open("move", set) },
+              { label: "Make a copy", icon: "copy", onClick: () => actions.copySet(set) },
+              { label: "Add to calendar", icon: "calendar", onClick: calendar },
+              { label: "Flashcard settings", icon: "settings", onClick: () => show("Flashcard settings") },
+              { label: "Reset progress", icon: "reset", onClick: () => show("Reset progress?") },
+              "divider",
+              { label: "Delete set", icon: "trash", danger: true, onClick: () => actions.open("deleteSet", set) },
+            ]}
           />
         </div>
       </div>
@@ -256,41 +305,93 @@ export default function Deck({ set }) {
           </Button>
         ))}
       </div>
+      <div className="row between wrap deck-toolbar">
+        <SentenceMenu sentences={sentences} align="start" />
+      </div>
       <div className={"flash-zone " + (full ? "fullscreen" : "")}>
         <section className="flash-card">
           {card ? (
-            <>
-              <div className="row between card-tools">
-                <Button kind="text" icon="hint" onClick={() => hinted(!hint)}>
-                  {hint ? "Hide hint" : "Get a hint"}
-                </Button>
-                <div className="row">
-                  <Tool icon="volume" label="Play audio" onClick={read} />
-                  <Tool
-                    icon="star"
-                    label={starred(card) ? "Unstar card" : "Star card"}
-                    aria-pressed={starred(card)}
-                    onClick={() => toggle(card)}
-                  />
-                </div>
+            // Two faces on one card that turns over (rotateX, like Quizlet).
+            // A fresh element per card, so moving on never shows the answer
+            // mid-turn.
+            <div
+              key={card.id}
+              data-dir={dir}
+              className={"flip-card" + (flip ? " flipped" : "")}
+              role="button"
+              tabIndex={0}
+              aria-label={(flip ? "Showing " + other : "Showing " + opts.first) + ". Flip card"}
+              onClick={(e) => {
+                if (!e.target.closest(".card-tools")) flipped(!flip);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && e.target === e.currentTarget) {
+                  e.preventDefault();
+                  flipped(!flip);
+                }
+              }}
+            >
+              <div className="flip-inner">
+                {[opts.first, other].map((face, i) => {
+                  const ctx = sentences.of(card);
+                  return (
+                    <div
+                      key={face}
+                      className={"flip-face " + (i ? "back" : "front")}
+                      aria-hidden={flip ? i === 0 : i === 1}
+                    >
+                      <div className="row between card-tools">
+                        {i === 0 ? (
+                          <Button kind="text" icon="hint" tabIndex={flip ? -1 : 0} onClick={() => hinted(!hint)}>
+                            {hint ? "Hide hint" : "Get a hint"}
+                          </Button>
+                        ) : (
+                          <span className="face-label">{face === "term" ? "Term" : "Definition"}</span>
+                        )}
+                        <div className="row">
+                          <Tool
+                            icon="volume"
+                            label={"Play " + face}
+                            tabIndex={flip === !!i ? 0 : -1}
+                            onClick={() => say(card, face)}
+                          />
+                          <Tool
+                            icon="star"
+                            label={starred(card) ? "Unstar card" : "Star card"}
+                            aria-pressed={starred(card)}
+                            tabIndex={flip === !!i ? 0 : -1}
+                            onClick={() => toggle(card)}
+                          />
+                        </div>
+                      </div>
+                      <div className="face-body">
+                        {card[face + "Image"] && (
+                          <img src={card[face + "Image"]} alt={face + " image"} />
+                        )}
+                        <span className="face-text" style={card[face + "Style"]}>
+                          {card[face]}
+                        </span>
+                        {ctx ? (
+                          <Context
+                            className="face-ctx"
+                            text={face === "term" ? ctx.sentence : ctx.translation}
+                          />
+                        ) : (
+                          face === "term" &&
+                          sentences.pending(card) && <SentenceSkeleton className="face-ctx" />
+                        )}
+                        {i === 1 && card.notes && <CardNote className="face-note" text={card.notes} />}
+                        {hint && i === 0 && (
+                          <small className="face-hint">
+                            Hint · {card[other].slice(0, 3)}…
+                          </small>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-              <button
-                className="flashface"
-                onClick={() => flipped(!flip)}
-                aria-label={"Flip card: " + card[side]}
-              >
-                {card[side + "Image"] && (
-                  <img src={card[side + "Image"]} alt={side + " image"} />
-                )}
-                <span style={card[side + "Style"]}>{card[side]}</span>
-                {hint && (
-                  <small>
-                    Hint ·{" "}
-                    {card[side === "term" ? "definition" : "term"].slice(0, 3)}…
-                  </small>
-                )}
-              </button>
-            </>
+            </div>
           ) : (
             <div className="empty-card">
               <h2>
@@ -417,102 +518,55 @@ export default function Deck({ set }) {
         )
         .map((c) => (
           <div className="term-row" key={c.id}>
-            <strong style={c.termStyle}>{c.term}</strong>
-            <span style={c.definitionStyle}>{c.definition}</span>
+            <div className="term-side">
+              <strong style={c.termStyle}>{c.term}</strong>
+              {sentences.of(c) && (
+                <button className="ctx-play" title="Play example sentence" onClick={() => sayContext(c, "term")}>
+                  <Context text={sentences.of(c).sentence} />
+                </button>
+              )}
+            </div>
+            <div className="def-side">
+              <span style={c.definitionStyle}>{c.definition}</span>
+              {sentences.of(c) && <Context text={sentences.of(c).translation} />}
+              {c.notes && <CardNote className="row-note" text={c.notes} />}
+            </div>
+            <span className="row term-tools">
+            <Tool
+              icon="volume"
+              label={"Play " + c.term}
+              onClick={() => say(c, "term")}
+            />
             <Tool
               icon="star"
               label={"Star " + c.term}
               aria-pressed={starred(c)}
               onClick={() => toggle(c)}
             />
+            </span>
           </div>
         ))}
       {modal && (
         <Modal title={modal} close={() => show("")}>
           <div className="stack">
-            {modal === "Set options" && (
+            {modal === "Reset progress?" && (
               <>
-                <Button icon="edit" onClick={() => go("/edit/" + set.id)}>
-                  Edit set
-                </Button>
-                <Button
-                  icon="copy"
-                  onClick={() => {
-                    const s = {
-                      ...set,
-                      id: id(),
-                      title: set.title + " (copy)",
-                    };
-                    change("sets", s.id, s);
-                    go("/set/" + s.id);
-                  }}
-                >
-                  Make a copy
-                </Button>
-                <label className="form-label">
-                  Folder
-                  <select
-                    value={set.folder || ""}
-                    onChange={(e) =>
-                      change("sets", set.id, { ...set, folder: e.target.value })
-                    }
-                  >
-                    <option value="">No folder</option>
-                    {list("folders").map((f) => (
-                      <option key={f.name}>{f.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <Button icon="trash" onClick={() => show("Delete this set?")}>
-                  Delete set
-                </Button>
-              </>
-            )}
-            {modal === "Delete this set?" && (
-              <>
-                <p>Remove {set.title} from your library?</p>
-                <Button
-                  kind="danger"
-                  onClick={() => {
-                    change("sets", set.id, null);
-                    go("/flashcards");
-                  }}
-                >
-                  Delete set
-                </Button>
-              </>
-            )}
-            {modal === "Share set" && (
-              <>
-                <p>
-                  Export a copy to study on another device or share with a
-                  friend.
+                <p className="muted">
+                  This clears Learn mastery, flashcard sorting and spaced
+                  repetition for every card in {set.title}.
                 </p>
-                <Button
-                  icon="download"
-                  onClick={() =>
-                    download("quizmax-set.json", JSON.stringify(set, null, 2))
-                  }
-                >
-                  Download flashcard set
-                </Button>
-                <Button
-                  icon="copy"
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(
-                        set.cards
-                          .map((c) => c.term + "\t" + c.definition)
-                          .join("\n"),
-                      );
-                      notify("Terms copied.");
-                    } catch {
-                      notify("Clipboard is unavailable. Use Download instead.");
-                    }
-                  }}
-                >
-                  Copy terms and definitions
-                </Button>
+                <div className="row end">
+                  <Button onClick={() => show("")}>Cancel</Button>
+                  <Button
+                    kind="danger-solid"
+                    onClick={() => {
+                      resetProgress();
+                      show("");
+                    }}
+                  >
+                    Reset progress
+                  </Button>
+                </div>
               </>
             )}
             {modal === "Rate this set" && (
@@ -589,6 +643,8 @@ export default function Deck({ set }) {
           </div>
         </Modal>
       )}
+      {actions.dialogs}
+      {importing && <ImportDialog set={set} close={() => setImporting(false)} />}
     </main>
   );
 }

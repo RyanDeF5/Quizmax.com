@@ -1,0 +1,23 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "quizmax",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
+      "port": 4173
+    },
+    {
+      "name": "quizmax-preview",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "PORT=4174 QUIZMAX_AI_URL=http://quasar:1234/v1 QUIZMAX_AI_MODEL=google/gemma-4-12b-qat QUIZMAX_SECRET_STORE=file QUIZMAX_DATA_DIR='/private/tmp/claude-501/-Users-dryan--claude-spares-spare-VD4ATX/f68a2f96-fa21-46a1-8565-9c378a850829/scratchpad/quizmax-data' node build.mjs --serve"
+      ],
+      "port": 4174
+    }
+  ]
+}

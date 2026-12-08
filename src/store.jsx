@@ -256,6 +256,9 @@ export function StudyProvider({ children }) {
       .filter(([k, r]) => k.startsWith(group + "/") && r.value != null)
       .map(([, r]) => r.value);
   const get = (group, key) => records[group + "/" + key]?.value;
+  // The latest value right now, even from code that outlives a render
+  // (background work such as the example-sentence writer).
+  const peek = (group, key) => live.current[group + "/" + key]?.value;
   const recordAnswer = (sid, cid, correct, extra = {}) => {
     const k = sid + ":" + cid,
       prior = live.current["progress/" + k]?.value || {};
@@ -279,6 +282,7 @@ export function StudyProvider({ children }) {
       value={{
         list,
         get,
+        peek,
         change,
         notify,
         recordAnswer,

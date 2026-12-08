@@ -62,6 +62,8 @@ export const seedSets = [
     description:
       "Recognize the case, number, and gender of Ancient Greek demonstratives, then review four personal pronouns.",
     folder: "Greek Study",
+    termLang: "el-GR",
+    definitionLang: "en-US",
     cards: cards("greek-pronouns", greekPairs),
   },
   {
@@ -70,6 +72,8 @@ export const seedSets = [
     description:
       "Everyday destinations and directions for finding your way around a Spanish-speaking city.",
     folder: "Spanish Weekly",
+    termLang: "es-ES",
+    definitionLang: "en-US",
     cards: cards("spanish-around-town", [
       ["la biblioteca", "the library"],
       ["la librería", "the bookstore"],

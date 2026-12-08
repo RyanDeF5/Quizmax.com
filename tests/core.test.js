@@ -4,6 +4,7 @@ import {
   parsePairs,
   fromNotes,
   grade,
+  answerParts,
   shuffle,
   makeQuestion,
   validSet,
@@ -43,6 +44,24 @@ test("grading supports accents, case, and explicit alternatives", () => {
   assert.ok(grade("αυτος", "αὐτός", true));
   assert.ok(grade("an automobile", "a car; automobile", true));
   assert.equal(grade("", "car", true), false);
+});
+test("comma answers accept each part on its own when the set allows it", () => {
+  assert.deepEqual(answerParts("big, large ,huge"), ["big", "large", "huge"]);
+  assert.deepEqual(answerParts("1,000 years, a millennium"), ["1,000 years", "a millennium"]);
+  // Off by default: a part alone is wrong.
+  assert.equal(grade("big", "big, large"), false);
+  assert.ok(grade("big", "big, large", false, true));
+  assert.ok(grade("LARGE", "big, large", false, true));
+  assert.ok(grade("large, big", "big, large", false, true));
+  assert.ok(grade("big, large", "big, large", false, true));
+  assert.equal(grade("big, small", "big, large", false, true), false);
+  assert.equal(grade("bi", "big, large", false, true), false);
+  assert.equal(grade("", "big, large", false, true), false);
+  // Numbers keep their commas.
+  assert.equal(grade("1", "1,000", false, true), false);
+  // Works with flexible spelling.
+  assert.ok(grade("αλφα", "ἄλφα, alpha", true, true));
+  assert.equal(grade("αλφα", "ἄλφα, alpha", false, true), false);
 });
 test("ambiguous cards never compete against another valid answer", () => {
   const cards = [

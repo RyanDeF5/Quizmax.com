@@ -3,6 +3,11 @@ import { mkdir, readFile, writeFile, copyFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { localApi } from "./server/local.js";
+// Local settings (AI server, ElevenLabs key) live in .env.local, never in git.
+for (const file of [".env.local", ".env"])
+  try {
+    process.loadEnvFile(file);
+  } catch {}
 await mkdir("dist", { recursive: true });
 await esbuild.build({
   entryPoints: ["src/main.jsx"],
@@ -12,6 +17,7 @@ await esbuild.build({
   jsx: "automatic",
   define: { "process.env.NODE_ENV": '"production"' },
   legalComments: "eof",
+  loader: { ".woff2": "dataurl" },
 });
 await copyFile("index.html", "dist/index.html");
 const assets = {};
@@ -68,6 +74,8 @@ if (process.argv.includes("--serve")) {
       if (path.startsWith("/api/")) return await localApi(req, res, path);
       const data = assets[path === "/" ? "/index.html" : path];
       res.writeHead(data ? 200 : 404, {
+        // Always revalidate so a restart is picked up on the next reload.
+        "Cache-Control": "no-cache",
         "Content-Type": path.endsWith(".js")
           ? "text/javascript"
           : path.endsWith(".css")

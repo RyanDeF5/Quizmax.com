@@ -1,7 +1,24 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Button, Icon, Modal, SetList, Tool } from "./ui.jsx";
+import {
+  Button,
+  Confirm,
+  Icon,
+  ItemRow,
+  LibraryTabs,
+  Modal,
+  SetList,
+  Tool,
+} from "./ui.jsx";
 import { useStudy } from "./store.jsx";
-import { fileData, fromNotes, go, id, readFileText, speak } from "./core.js";
+import {
+  fileData,
+  fromNotes,
+  go,
+  id,
+  readFileText,
+  speak,
+  stopSpeaking,
+} from "./core.js";
 import { prompts } from "./prompts.js";
 async function deviceModel(task, text) {
   const model = globalThis.LanguageModel;
@@ -146,7 +163,9 @@ export function Materials({ kind, sourceSet }) {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [selected, setSelected] = useState(""),
-    [modal, setModal] = useState(false);
+    [modal, setModal] = useState(false),
+    [renaming, setRenaming] = useState(null),
+    [removing, setRemoving] = useState(null);
   const [editing, setEditing] = useState(false),
     [edited, setEdited] = useState(null);
   const item = list("materials").find((x) => x.id === selected),
@@ -168,12 +187,12 @@ export function Materials({ kind, sourceSet }) {
     if (sourceSet) fill(sourceSet);
     return () => {
       playToken.current++;
-      globalThis.speechSynthesis?.cancel();
+      stopSpeaking();
     };
   }, []);
   function stop() {
     playToken.current++;
-    globalThis.speechSynthesis?.cancel();
+    stopSpeaking();
     play(false);
   }
   function listen(index) {
@@ -188,11 +207,11 @@ export function Materials({ kind, sourceSet }) {
         return;
       }
       setLine(i);
-      const ok = speak(
-        item.lines[i].text,
-        () => next(i + 1),
-        i % 2 ? 1.02 : 0.94,
-      );
+      const speakers = [...new Set(item.lines.map((l) => l.speaker))];
+      const ok = speak(item.lines[i].text, {
+        onEnd: () => next(i + 1),
+        alt: speakers.indexOf(item.lines[i].speaker) === 1,
+      });
       if (!ok) {
         play(false);
         setError(
@@ -296,7 +315,8 @@ export function Materials({ kind, sourceSet }) {
           }
         />
       </div>
-      <h1>{name}</h1>
+      <h1>{kind === "lecture" ? name : "Your library"}</h1>
+      {kind !== "lecture" && <LibraryTabs current={kind} />}
       {item ? (
         <>
           <div className="row between wrap">
@@ -510,18 +530,30 @@ export function Materials({ kind, sourceSet }) {
               .filter((x) => x.kind === kind)
               .reverse()
               .map((x) => (
-                <button
-                  className="set-item"
+                <ItemRow
                   key={x.id}
-                  onClick={() => {
+                  icon={kind === "podcasts" ? "podcast" : kind === "tests" ? "test" : kind === "lecture" ? "mic" : "guide"}
+                  title={x.title}
+                  meta={new Date(x.at).toLocaleDateString()}
+                  onOpen={() => {
                     setSelected(x.id);
                     setLine(0);
                   }}
-                >
-                  <Icon name="file" />
-                  <strong>{x.title}</strong>
-                  <Icon name="right" />
-                </button>
+                  menu={[
+                    {
+                      label: "Open",
+                      icon: "open",
+                      onClick: () => {
+                        setSelected(x.id);
+                        setLine(0);
+                      },
+                    },
+                    x.setId && { label: "Study flashcards", icon: "cards", onClick: () => go("/set/" + x.setId) },
+                    { label: "Rename", icon: "edit", onClick: () => setRenaming({ ...x }) },
+                    "divider",
+                    { label: "Delete", icon: "trash", danger: true, onClick: () => setRemoving(x) },
+                  ]}
+                />
               ))
           )}
         </>
@@ -573,6 +605,45 @@ export function Materials({ kind, sourceSet }) {
         <p role="alert" className="error">
           {error}
         </p>
+      )}
+      {renaming && (
+        <Modal title="Rename" close={() => setRenaming(null)}>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (renaming.title.trim())
+                change("materials", renaming.id, { ...renaming, title: renaming.title.trim() });
+              setRenaming(null);
+            }}
+          >
+            <input
+              autoFocus
+              aria-label="Title"
+              value={renaming.title}
+              onChange={(e) => setRenaming({ ...renaming, title: e.target.value })}
+            />
+            <div className="row end">
+              <Button type="button" onClick={() => setRenaming(null)}>Cancel</Button>
+              <Button kind="primary" disabled={!renaming.title.trim()}>Save</Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {removing && (
+        <Confirm
+          title={"Delete “" + removing.title + "”?"}
+          body={
+            removing.setId
+              ? "This removes it from your library. The flashcard set it created stays."
+              : "This removes it from your library."
+          }
+          onConfirm={() => {
+            if (selected === removing.id) setSelected("");
+            change("materials", removing.id, null);
+          }}
+          close={() => setRemoving(null)}
+        />
       )}
       {modal && (
         <Modal close={() => setModal(false)} title="Choose a flashcard set">
