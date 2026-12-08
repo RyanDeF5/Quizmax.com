@@ -1,5 +1,14 @@
 import { pref } from "./prefs.js";
-export const id = () => crypto.randomUUID();
+// crypto.randomUUID needs a secure context (https or localhost). Over plain
+// http on a LAN address it is undefined, so fall back to a UUID v4 built from
+// Math.random.
+export const id = () => {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+};
 export function shuffle(items) {
   const result = [...items];
   for (let i = result.length - 1; i > 0; i--) {
